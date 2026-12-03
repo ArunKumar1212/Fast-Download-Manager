@@ -1,0 +1,16 @@
+.vs/
+.idea/
+bin/
+obj/
+publish/
+publish_standalone/
+Installer/FastDownloadManager_Setup.exe
+settings.json
+downloads.json
+*.fdm
+*.part
+*.ytdl
+*.user
+*.suo
+*.tmp
+*.log

@@ -1,0 +1,77 @@
+<Window x:Class="FastDownloadManager.BrowserIntegrationWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Browser Integration Manager" Height="560" Width="920"
+        Icon="pack://application:,,,/Assets/app.ico"
+        WindowStartupLocation="CenterOwner" MinHeight="480" MinWidth="760"
+        Background="#121417" Foreground="#E6EDF3" FontFamily="Segoe UI">
+    <Window.Resources>
+        <Style TargetType="{x:Type Button}">
+            <Setter Property="Background" Value="#21262D"/>
+            <Setter Property="Foreground" Value="#E6EDF3"/>
+            <Setter Property="BorderBrush" Value="#30363D"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="12,7"/>
+            <Setter Property="Margin" Value="0,0,8,0"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+        </Style>
+        <Style TargetType="{x:Type DataGridColumnHeader}">
+            <Setter Property="Background" Value="#0D1117"/>
+            <Setter Property="Foreground" Value="#8B949E"/>
+            <Setter Property="Padding" Value="9,8"/>
+            <Setter Property="BorderBrush" Value="#30363D"/>
+        </Style>
+    </Window.Resources>
+    <Grid Margin="18">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <StackPanel Margin="0,0,0,12">
+            <TextBlock Text="Manage browser integration" FontSize="20" FontWeight="SemiBold" Foreground="#FFFFFF"/>
+            <TextBlock Text="Select browsers for Native Messaging. External extension prompts require the extension to be published in the corresponding browser store."
+                       TextWrapping="Wrap" Foreground="#8B949E" Margin="0,6,0,12"/>
+            <DockPanel>
+                <TextBlock Text="Extension ID" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                <TextBox x:Name="ExtensionIdTextBox"
+                         Background="#0D1117" Foreground="#E6EDF3" BorderBrush="#30363D"
+                         Padding="8,5" VerticalContentAlignment="Center"/>
+            </DockPanel>
+        </StackPanel>
+        <DataGrid x:Name="BrowserGrid" Grid.Row="1" AutoGenerateColumns="False"
+                  CanUserAddRows="False" CanUserDeleteRows="False"
+                  Background="#161B22" Foreground="#E6EDF3" RowBackground="#161B22"
+                  AlternatingRowBackground="#1C2128" BorderBrush="#30363D"
+                  GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#30363D">
+            <DataGrid.Columns>
+                <DataGridCheckBoxColumn Header="Enabled" Binding="{Binding Enabled, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Width="68"/>
+                <DataGridTextColumn Header="Browser" Binding="{Binding DisplayName}" IsReadOnly="True" Width="145"/>
+                <DataGridTextColumn Header="Family" Binding="{Binding BrowserFamily}" IsReadOnly="True" Width="85"/>
+                <DataGridTextColumn Header="Executable Path" Binding="{Binding ExecutablePath}" IsReadOnly="True" Width="*"/>
+                <DataGridTextColumn Header="Integration Status" Binding="{Binding IntegrationStatus}" IsReadOnly="True" Width="175"/>
+            </DataGrid.Columns>
+        </DataGrid>
+        <DockPanel Grid.Row="2" Margin="0,12,0,0">
+            <ComboBox x:Name="AddBrowserFamilyCombo" Width="125" SelectedIndex="6"
+                      Margin="0,0,8,0" VerticalContentAlignment="Center">
+                <ComboBoxItem Content="Chrome"/>
+                <ComboBoxItem Content="Edge"/>
+                <ComboBoxItem Content="Brave"/>
+                <ComboBoxItem Content="Vivaldi"/>
+                <ComboBoxItem Content="Opera"/>
+                <ComboBoxItem Content="Firefox"/>
+                <ComboBoxItem Content="Chromium"/>
+            </ComboBox>
+            <Button Content="Add Browser..." Click="AddBrowser_Click"/>
+            <Button Content="Remove Custom" Click="RemoveCustom_Click"/>
+            <TextBlock x:Name="StatusText" VerticalAlignment="Center" Foreground="#8B949E"
+                       TextTrimming="CharacterEllipsis"/>
+        </DockPanel>
+        <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
+            <Button Content="Save &amp; Register" IsDefault="True" Click="SaveAndClose_Click" Margin="0,0,8,0"/>
+            <Button Content="Cancel" IsCancel="True" Margin="0"/>
+        </StackPanel>
+    </Grid>
+</Window>
