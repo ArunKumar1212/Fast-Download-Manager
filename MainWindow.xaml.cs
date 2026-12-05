@@ -42,6 +42,7 @@ public partial class MainWindow : Window
     private readonly LocalHttpDownloadServer _localHttpDownloadServer;
     private readonly DispatcherTimer _sessionStatsTimer;
     private readonly DispatcherTimer _historySaveTimer;
+    private readonly Dictionary<string, DateTime> _recentQueuedUrls = new(StringComparer.OrdinalIgnoreCase);
     private AppSettings _settings;
     private string _baseDownloadDir;
     private bool _exitRequested;
@@ -54,6 +55,7 @@ public partial class MainWindow : Window
     private bool _isBatchUpdatingDownloads;
     private bool _torrentShutdownInProgress;
     private bool _torrentShutdownReady;
+    private bool _suspendQueueProcessing;
 
     public MainWindow()
     {
@@ -651,6 +653,9 @@ public partial class MainWindow : Window
 
     private void ProcessQueue()
     {
+        if (_suspendQueueProcessing)
+            return;
+
         int activeCount = _items.Count(item => item.Status is DownloadStatus.Downloading or DownloadStatus.Seeding);
         foreach (var item in _items.Reverse().Where(item =>
                      item.Status == DownloadStatus.Queued &&
@@ -748,6 +753,8 @@ public partial class MainWindow : Window
         var dialog = new MediaGrabberWindow(_mediaService, _settings.BrowserCookiesForYtDlp) { Owner = this };
         if (dialog.ShowDialog() != true || dialog.SelectedFormat is not { } format)
             return;
+        if (!TryReserveQueuedUrl(dialog.MediaUrl))
+            return;
 
         string category = format.ExtractAudio ? "Music" : "Videos";
         string categoryDirectory = Path.Combine(_baseDownloadDir, category);
@@ -810,6 +817,8 @@ public partial class MainWindow : Window
         }
         if (!string.Equals(request.Action, "download", StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException($"Unsupported browser handoff action: {request.Action}");
+        if (!TryReserveQueuedUrl(request.Url))
+            return;
 
         var item = new DownloadItem
         {
@@ -849,6 +858,9 @@ public partial class MainWindow : Window
 
     private void QueueBrowserMediaDownload(BrowserDownloadRequest request)
     {
+        if (!TryReserveQueuedUrl(request.Url))
+            return;
+
         string quality = request.Quality.Trim().ToLowerInvariant();
         MediaFormatOption format = quality switch
         {
@@ -948,6 +960,9 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (!TryReserveQueuedUrl(url))
+            return;
+
         var item = new DownloadItem
         {
             Url = url,
@@ -981,6 +996,9 @@ public partial class MainWindow : Window
 
     private Task QueueTorrentAsync(string source, string suggestedFileName = "")
     {
+        if (!TryReserveQueuedUrl(source))
+            return Task.CompletedTask;
+
         string torrentDirectory = Path.Combine(_baseDownloadDir, "Torrents");
         Directory.CreateDirectory(torrentDirectory);
         string fileName = string.IsNullOrWhiteSpace(suggestedFileName)
@@ -1000,6 +1018,24 @@ public partial class MainWindow : Window
         _items.Insert(0, item);
         ProcessQueue();
         return Task.CompletedTask;
+    }
+
+    private bool TryReserveQueuedUrl(string url)
+    {
+        DateTime now = DateTime.UtcNow;
+        foreach (string expiredUrl in _recentQueuedUrls
+                     .Where(entry => now - entry.Value >= TimeSpan.FromSeconds(5))
+                     .Select(entry => entry.Key)
+                     .ToList())
+            _recentQueuedUrls.Remove(expiredUrl);
+
+        string normalizedUrl = url.Trim();
+        if (_recentQueuedUrls.TryGetValue(normalizedUrl, out DateTime queuedAt) &&
+            now - queuedAt < TimeSpan.FromSeconds(5))
+            return false;
+
+        _recentQueuedUrls[normalizedUrl] = now;
+        return true;
     }
 
     private async void OpenTorrent_Click(object sender, RoutedEventArgs e)
@@ -1104,18 +1140,39 @@ public partial class MainWindow : Window
 
     private void Resume_Click(object sender, RoutedEventArgs e)
     {
-        if (DownloadsGrid.SelectedItem is DownloadItem item &&
-            item.Status is DownloadStatus.Paused or DownloadStatus.Error or DownloadStatus.Queued)
+        bool hasQueuedItems = false;
+        foreach (DownloadItem item in GetSelectedDownloadItems())
         {
+            if (item.Status is not (DownloadStatus.Paused or DownloadStatus.Error or DownloadStatus.Queued))
+                continue;
+
             item.Status = DownloadStatus.Queued;
-            ProcessQueue();
+            hasQueuedItems = true;
         }
+        if (hasQueuedItems)
+            ProcessQueue();
     }
 
     private void Pause_Click(object sender, RoutedEventArgs e)
     {
-        if (DownloadsGrid.SelectedItem is DownloadItem item &&
-            item.Status is DownloadStatus.Downloading or DownloadStatus.Seeding)
+        foreach (DownloadItem item in GetSelectedDownloadItems())
+        {
+            PauseDownload(item);
+        }
+        ProcessQueue();
+    }
+
+    private List<DownloadItem> GetSelectedDownloadItems() =>
+        DownloadsGrid.SelectedItems.Cast<DownloadItem>().ToList();
+
+    private void PauseDownload(DownloadItem item)
+    {
+        if (item.Status == DownloadStatus.Queued)
+        {
+            item.Status = DownloadStatus.Paused;
+            item.StatusMessage = "Paused";
+        }
+        else if (item.Status is DownloadStatus.Downloading or DownloadStatus.Seeding)
         {
             if (item.IsTorrent)
                 _ = PauseTorrentAsync(item);
@@ -1123,7 +1180,18 @@ public partial class MainWindow : Window
                 _mediaService.Pause(item.Id);
             else
                 _engine.Pause(item);
-            ProcessQueue();
+        }
+    }
+
+    private void SelectAll_Click(object sender, RoutedEventArgs e) =>
+        DownloadsGrid.SelectAll();
+
+    private void DownloadsGrid_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key == Key.A && Keyboard.Modifiers == ModifierKeys.Control)
+        {
+            DownloadsGrid.SelectAll();
+            e.Handled = true;
         }
     }
 
@@ -1135,8 +1203,14 @@ public partial class MainWindow : Window
 
     private void DownloadsGridRow_ContextMenuOpening(object sender, ContextMenuEventArgs e)
     {
-        if (sender is DataGridRow row && row.Item is DownloadItem)
+        if (sender is DataGridRow row &&
+            row.Item is DownloadItem &&
+            !DownloadsGrid.SelectedItems.Contains(row.Item))
+        {
+            DownloadsGrid.SelectedItems.Clear();
+            row.IsSelected = true;
             DownloadsGrid.SelectedItem = row.Item;
+        }
     }
 
     private static DownloadItem? GetContextDownloadItem(object sender)
@@ -1204,24 +1278,20 @@ public partial class MainWindow : Window
 
     private void ContextToggleDownload_Click(object sender, RoutedEventArgs e)
     {
-        if (GetContextDownloadItem(sender) is not { } item)
-            return;
-        if (item.Status is DownloadStatus.Downloading or DownloadStatus.Seeding)
+        bool hasQueuedItems = false;
+        foreach (DownloadItem item in GetSelectedDownloadItems())
         {
-            if (item.IsTorrent)
-                _ = PauseTorrentAsync(item);
-            else if (item.IsMediaDownload)
-                _mediaService.Pause(item.Id);
-            else
-                _engine.Pause(item);
-            return;
+            if (item.Status is DownloadStatus.Downloading or DownloadStatus.Seeding)
+                PauseDownload(item);
+            else if (item.Status is DownloadStatus.Paused or DownloadStatus.Error or DownloadStatus.Queued)
+            {
+                item.Status = DownloadStatus.Queued;
+                hasQueuedItems = true;
+            }
         }
 
-        if (item.Status is DownloadStatus.Paused or DownloadStatus.Error or DownloadStatus.Queued)
-        {
-            item.Status = DownloadStatus.Queued;
+        if (hasQueuedItems)
             ProcessQueue();
-        }
     }
 
     private void ContextCopyUrl_Click(object sender, RoutedEventArgs e)
@@ -1244,11 +1314,8 @@ public partial class MainWindow : Window
             await VerifyDownloadSha256Async(item);
     }
 
-    private void ContextRemove_Click(object sender, RoutedEventArgs e)
-    {
-        if (GetContextDownloadItem(sender) is { } item)
-            RemoveDownloadFromList(item, deletePartialFiles: false);
-    }
+    private async void ContextRemove_Click(object sender, RoutedEventArgs e) =>
+        await RemoveSelectedDownloadsAsync(deletePartialFiles: false);
 
     private void ClearCompleted_Click(object sender, RoutedEventArgs e)
     {
@@ -1265,21 +1332,64 @@ public partial class MainWindow : Window
         SaveDownloadsHistory();
     }
 
-    private void Remove_Click(object sender, RoutedEventArgs e)
+    private async void Remove_Click(object sender, RoutedEventArgs e) =>
+        await RemoveSelectedDownloadsAsync(deletePartialFiles: true);
+
+    private async void ClearAll_Click(object sender, RoutedEventArgs e)
     {
-        if (DownloadsGrid.SelectedItem is not DownloadItem item) return;
-        RemoveDownloadFromList(item, deletePartialFiles: true);
+        if (_items.Count == 0)
+            return;
+
+        MessageBoxResult result = System.Windows.MessageBox.Show(
+            $"Remove all {_items.Count} downloads from the list? Downloaded files will remain on disk.",
+            "Clear All Downloads",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Warning);
+        if (result != MessageBoxResult.Yes)
+            return;
+
+        await RemoveDownloadsAsync(_items.ToList(), deletePartialFiles: false);
     }
 
-    private void RemoveDownloadFromList(DownloadItem item, bool deletePartialFiles)
+    private Task RemoveSelectedDownloadsAsync(bool deletePartialFiles) =>
+        RemoveDownloadsAsync(GetSelectedDownloadItems(), deletePartialFiles);
+
+    private async Task RemoveDownloadsAsync(IReadOnlyCollection<DownloadItem> items, bool deletePartialFiles)
+    {
+        _suspendQueueProcessing = true;
+        bool wasBatchUpdatingDownloads = _isBatchUpdatingDownloads;
+        _isBatchUpdatingDownloads = true;
+        try
+        {
+            foreach (DownloadItem item in items)
+                await RemoveDownloadFromListAsync(item, deletePartialFiles);
+        }
+        finally
+        {
+            _suspendQueueProcessing = false;
+            _isBatchUpdatingDownloads = wasBatchUpdatingDownloads;
+        }
+
+        SaveDownloadsHistory();
+        ProcessQueue();
+    }
+
+    private async Task RemoveDownloadFromListAsync(DownloadItem item, bool deletePartialFiles)
     {
         if (item.IsTorrent)
         {
-            _ = RemoveTorrentFromListAsync(item);
-            return;
+            try
+            {
+                await _torrentService.RemoveAsync(item);
+            }
+            catch (Exception ex)
+            {
+                item.Status = DownloadStatus.Error;
+                item.StatusMessage = $"Could not remove torrent: {ex.Message}";
+                return;
+            }
         }
-
-        if (item.Status == DownloadStatus.Downloading)
+        else if (item.Status is DownloadStatus.Downloading or DownloadStatus.Seeding)
         {
             if (item.IsMediaDownload)
                 _mediaService.Pause(item.Id);
@@ -1292,27 +1402,14 @@ public partial class MainWindow : Window
             if (deletePartialFiles && File.Exists(item.DestinationPath + ".part")) File.Delete(item.DestinationPath + ".part");
             if (File.Exists(item.DestinationPath + ".fdm")) File.Delete(item.DestinationPath + ".fdm");
         }
-        catch { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            FooterStatusText.Text = $"Could not delete partial download files: {ex.Message}";
+        }
 
         _items.Remove(item);
-        SaveDownloadsHistory();
-        ProcessQueue();
-    }
-
-    private async Task RemoveTorrentFromListAsync(DownloadItem item)
-    {
-        try
-        {
-            await _torrentService.RemoveAsync(item);
-            _items.Remove(item);
-            SaveDownloadsHistory();
+        if (!_suspendQueueProcessing)
             ProcessQueue();
-        }
-        catch (Exception ex)
-        {
-            item.Status = DownloadStatus.Error;
-            item.StatusMessage = $"Could not remove torrent: {ex.Message}";
-        }
     }
 
     private void OpenFolder_Click(object sender, RoutedEventArgs e)

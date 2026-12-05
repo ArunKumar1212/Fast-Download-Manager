@@ -1,8 +1,36 @@
 const HOST_NAME = "com.fastdownloadmanager.native";
+const DOWNLOAD_DEDUPE_STORAGE_KEY = "fdmDownloadDedupe";
+const DOWNLOAD_DEDUPE_WINDOW_MS = 10000;
+const handledDownloadIds = new Set();
+const recentUrlFilenames = new Map();
 let integrationEnabled = false;
+let downloadDedupeQueue = Promise.resolve();
 
 chrome.storage.local.get({ integrationEnabled: false }, (settings) => {
   integrationEnabled = settings.integrationEnabled === true;
+});
+
+const downloadDedupeReady = new Promise((resolve) => {
+  chrome.storage.session.get({ [DOWNLOAD_DEDUPE_STORAGE_KEY]: { ids: [], urlFilenames: [] } }, (stored) => {
+    const error = chrome.runtime.lastError;
+    if (error) {
+      console.error("Could not load browser download deduplication state.", error.message);
+      resolve(false);
+      return;
+    }
+
+    const state = stored[DOWNLOAD_DEDUPE_STORAGE_KEY];
+    for (const id of state?.ids || [])
+      handledDownloadIds.add(id);
+    const now = Date.now();
+    for (const entry of state?.urlFilenames || []) {
+      if (typeof entry?.key === "string" &&
+          Number.isFinite(entry.timestamp) &&
+          now - entry.timestamp <= DOWNLOAD_DEDUPE_WINDOW_MS)
+        recentUrlFilenames.set(entry.key, entry.timestamp);
+    }
+    resolve(true);
+  });
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {
@@ -10,6 +38,55 @@ chrome.storage.onChanged.addListener((changes, area) => {
     integrationEnabled = changes.integrationEnabled.newValue === true;
   }
 });
+
+function saveDownloadDedupeState() {
+  return new Promise((resolve, reject) => {
+    chrome.storage.session.set({
+      [DOWNLOAD_DEDUPE_STORAGE_KEY]: {
+        ids: [...handledDownloadIds],
+        urlFilenames: [...recentUrlFilenames].map(([key, timestamp]) => ({ key, timestamp }))
+      }
+    }, () => {
+      const error = chrome.runtime.lastError;
+      if (error) {
+        reject(new Error(error.message));
+        return;
+      }
+      resolve();
+    });
+  });
+}
+
+async function reserveDownloadForHandoff(download) {
+  if (!await downloadDedupeReady)
+    return false;
+  const previous = downloadDedupeQueue;
+  let releaseQueue;
+  downloadDedupeQueue = new Promise((resolve) => {
+    releaseQueue = resolve;
+  });
+  await previous;
+
+  try {
+    const id = download.id;
+    const key = `${download.url}\n${download.filename || ""}`;
+    const now = Date.now();
+    for (const [recentKey, timestamp] of recentUrlFilenames) {
+      if (now - timestamp > DOWNLOAD_DEDUPE_WINDOW_MS)
+        recentUrlFilenames.delete(recentKey);
+    }
+
+    if (handledDownloadIds.has(id) || recentUrlFilenames.has(key))
+      return false;
+
+    handledDownloadIds.add(id);
+    recentUrlFilenames.set(key, now);
+    await saveDownloadDedupeState();
+    return true;
+  } finally {
+    releaseQueue();
+  }
+}
 
 function sendToLocalHttp(payload) {
   return fetch("http://127.0.0.1:45892/download", {
@@ -141,9 +218,19 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 });
 
 chrome.downloads.onCreated.addListener((download) => {
-  if (!integrationEnabled || !isSupportedHandoffUrl("download", download.url)) {
+  if (download.state !== "in_progress" ||
+      download.byExtensionId ||
+      !download.url ||
+      (!download.url.startsWith("http://") && !download.url.startsWith("https://"))) {
     return;
   }
+
+  const startMs = Date.parse(download.startTime);
+  if (Number.isNaN(startMs) || Date.now() - startMs > 15000)
+    return;
+
+  if (!integrationEnabled || !isSupportedHandoffUrl("download", download.url))
+    return;
 
   const fileName = download.filename || (() => {
     try {
@@ -152,20 +239,27 @@ chrome.downloads.onCreated.addListener((download) => {
       return "";
     }
   })();
-  const action = /\.torrent(?:$|[?#])/i.test(download.url) ? "download_torrent" : "download";
-  sendToNative({
-    action,
-    url: download.url,
-    pageUrl: download.referrer || "",
-    fileName,
-    quality: "",
-    referer: download.referrer || "",
-    userAgent: navigator.userAgent
-  }, (response) => {
-    if (response?.accepted === true) {
-      chrome.downloads.cancel(download.id, () => {
-        void chrome.runtime.lastError;
-      });
-    }
+  void reserveDownloadForHandoff(download).then((reserved) => {
+    if (!reserved)
+      return;
+
+    const action = /\.torrent(?:$|[?#])/i.test(download.url) ? "download_torrent" : "download";
+    sendToNative({
+      action,
+      url: download.url,
+      pageUrl: download.referrer || "",
+      fileName,
+      quality: "",
+      referer: download.referrer || "",
+      userAgent: navigator.userAgent
+    }, (response) => {
+      if (response?.accepted === true) {
+        chrome.downloads.cancel(download.id, () => {
+          void chrome.runtime.lastError;
+        });
+      }
+    });
+  }).catch((error) => {
+    console.error("Could not reserve browser download for handoff.", error);
   });
 });

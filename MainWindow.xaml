@@ -85,11 +85,11 @@
             <MenuItem Header="Open File" Click="ContextOpenFile_Click"/>
             <MenuItem Header="Open Containing Folder" Click="ContextOpenFolder_Click"/>
             <Separator/>
-            <MenuItem Header="Resume / Pause" Click="ContextToggleDownload_Click"/>
+            <MenuItem Header="Resume / Pause Selected" Click="ContextToggleDownload_Click"/>
             <MenuItem Header="Copy Download URL" Click="ContextCopyUrl_Click"/>
             <MenuItem Header="Verify SHA-256" Click="ContextVerifySha256_Click"/>
             <Separator/>
-            <MenuItem Header="Remove from List" Click="ContextRemove_Click"/>
+            <MenuItem Header="Remove Selected from List" Click="ContextRemove_Click"/>
         </ContextMenu>
     </Window.Resources>
 
@@ -161,14 +161,16 @@
                 <Button x:Name="ApplyCustomSpeedLimitButton" Content="Apply" Visibility="Collapsed"
                         Style="{StaticResource ActionBtn}" Click="ApplyCustomSpeedLimit_Click"/>
             </StackPanel>
-            <StackPanel Orientation="Horizontal" Margin="0,7,0,0">
+            <WrapPanel Orientation="Horizontal" Margin="0,7,0,0">
                 <Button Content="🎬 Grab Video / Stream" Style="{StaticResource ActionBtn}" Click="GrabMedia_Click"/>
                 <Button Content="🌐 Browser Integration" Style="{StaticResource ActionBtn}" Click="BrowserIntegration_Click"/>
                 <Button Content="⚙ Settings" Style="{StaticResource ActionBtn}" Click="Settings_Click"/>
                 <Button Content="ℹ About" Style="{StaticResource ActionBtn}" Click="About_Click"/>
                 <Button Content="🧲 Open .torrent" Style="{StaticResource ActionBtn}" Click="OpenTorrent_Click"/>
+                <Button Content="☑ Select All" Style="{StaticResource ActionBtn}" Click="SelectAll_Click"/>
                 <Button Content="🧹 Clear Completed" Style="{StaticResource ActionBtn}" Click="ClearCompleted_Click"/>
-            </StackPanel>
+                <Button Content="🗑 Clear All" Style="{StaticResource ActionBtn}" Click="ClearAll_Click"/>
+            </WrapPanel>
         </StackPanel>
 
         <!-- Downloads List -->
@@ -211,7 +213,8 @@
                       Background="#161B22" Foreground="#E6EDF3" BorderThickness="0"
                       RowBackground="#161B22" AlternatingRowBackground="#1C2128"
                       GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#21262D"
-                      HeadersVisibility="Column" SelectionMode="Single" CanUserAddRows="False"
+                      HeadersVisibility="Column" SelectionMode="Extended" CanUserAddRows="False"
+                      PreviewKeyDown="DownloadsGrid_PreviewKeyDown"
                       MouseDoubleClick="DownloadsGrid_MouseDoubleClick">
                 <DataGrid.RowStyle>
                     <Style TargetType="{x:Type DataGridRow}">
